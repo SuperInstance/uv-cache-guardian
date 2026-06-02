@@ -1,0 +1,7 @@
+/target
+*.swp
+*.swo
+*.pyc
+*.pyo
+.DS_Store
+*.snapshot.json
