@@ -94,8 +94,10 @@ impl PrHistory {
 
     /// Estimate bytes that could be saved if overlapping packages were cached.
     pub fn potential_savings(&self, window_hours: i64) -> u64 {
-        let overlapping: HashSet<String> =
-            self.overlapping_downloads(window_hours).into_iter().collect();
+        let overlapping: HashSet<String> = self
+            .overlapping_downloads(window_hours)
+            .into_iter()
+            .collect();
         let cutoff = Utc::now() - chrono::Duration::hours(window_hours);
 
         self.records
@@ -190,7 +192,8 @@ impl CiOptimizer {
 
     /// Get overlapping downloads (same package downloaded by multiple PRs).
     pub fn overlapping_downloads(&self) -> Vec<String> {
-        self.history.overlapping_downloads(self.analysis_window_hours)
+        self.history
+            .overlapping_downloads(self.analysis_window_hours)
     }
 
     /// Get cache warming suggestions.

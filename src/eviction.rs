@@ -216,10 +216,7 @@ impl EvictionStrategy {
     ///
     /// A project is an eviction candidate if its average similarity to other
     /// projects is low (i.e., its dependencies are unusual).
-    pub fn eviction_score(
-        target: &ProjectProfile,
-        others: &[ProjectProfile],
-    ) -> f64 {
+    pub fn eviction_score(target: &ProjectProfile, others: &[ProjectProfile]) -> f64 {
         if others.is_empty() || target.profile.is_empty() {
             return 1.0; // evict isolated projects
         }
@@ -236,9 +233,7 @@ impl EvictionStrategy {
     }
 
     /// Rank projects by eviction priority. Returns sorted list of (project, score).
-    pub fn rank_eviction_candidates(
-        projects: &[ProjectProfile],
-    ) -> Vec<(ProjectProfile, f64)> {
+    pub fn rank_eviction_candidates(projects: &[ProjectProfile]) -> Vec<(ProjectProfile, f64)> {
         let mut scores: Vec<(ProjectProfile, f64)> = projects
             .iter()
             .enumerate()
@@ -260,10 +255,7 @@ impl EvictionStrategy {
 
     /// Select packages to evict until target_bytes are freed.
     /// Returns list of package names to evict, sorted by eviction priority.
-    pub fn select_evictions(
-        projects: &[ProjectProfile],
-        target_bytes: u64,
-    ) -> Vec<String> {
+    pub fn select_evictions(projects: &[ProjectProfile], target_bytes: u64) -> Vec<String> {
         let ranked = Self::rank_eviction_candidates(projects);
         let mut freed = 0u64;
         let mut evicted = Vec::new();
@@ -290,11 +282,7 @@ mod tests {
     use super::*;
 
     fn make_profile(packages: &[(&str, u64)]) -> DependencyProfile {
-        DependencyProfile::from_counts(
-            packages
-                .iter()
-                .map(|(n, c)| (n.to_string(), *c)),
-        )
+        DependencyProfile::from_counts(packages.iter().map(|(n, c)| (n.to_string(), *c)))
     }
 
     #[test]
@@ -370,8 +358,16 @@ mod tests {
             10_000_000, // large cache
         );
         let others = vec![
-            ProjectProfile::new("common-a", make_profile(&[("numpy", 1), ("pandas", 1)]), 5_000_000),
-            ProjectProfile::new("common-b", make_profile(&[("numpy", 1), ("flask", 1)]), 5_000_000),
+            ProjectProfile::new(
+                "common-a",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                5_000_000,
+            ),
+            ProjectProfile::new(
+                "common-b",
+                make_profile(&[("numpy", 1), ("flask", 1)]),
+                5_000_000,
+            ),
         ];
         let score = EvictionStrategy::eviction_score(&target, &others);
         assert!(score > 1.0, "score was {}", score);
@@ -379,11 +375,7 @@ mod tests {
 
     #[test]
     fn test_eviction_score_common_project() {
-        let target = ProjectProfile::new(
-            "common",
-            make_profile(&[("numpy", 1)]),
-            1_000_000,
-        );
+        let target = ProjectProfile::new("common", make_profile(&[("numpy", 1)]), 1_000_000);
         let others = vec![ProjectProfile::new(
             "also-common",
             make_profile(&[("numpy", 1)]),
@@ -397,8 +389,16 @@ mod tests {
     #[test]
     fn test_rank_eviction_candidates() {
         let projects = vec![
-            ProjectProfile::new("common-a", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
-            ProjectProfile::new("common-b", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
+            ProjectProfile::new(
+                "common-a",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
+            ProjectProfile::new(
+                "common-b",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
             ProjectProfile::new("outlier", make_profile(&[("obscure-xyz", 1)]), 2_000_000),
         ];
 
@@ -412,16 +412,31 @@ mod tests {
     fn test_select_evictions() {
         // With three common projects and one outlier, the outlier should be evicted first.
         let projects = vec![
-            ProjectProfile::new("common-a", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
-            ProjectProfile::new("common-b", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
-            ProjectProfile::new("common-c", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
+            ProjectProfile::new(
+                "common-a",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
+            ProjectProfile::new(
+                "common-b",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
+            ProjectProfile::new(
+                "common-c",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
             ProjectProfile::new("outlier", make_profile(&[("obscure", 1)]), 500_000),
         ];
 
         let evicted = EvictionStrategy::select_evictions(&projects, 100_000);
         assert!(!evicted.is_empty());
-        assert!(evicted.contains(&"obscure".to_string()),
-            "expected obscure to be evicted first, got: {:?}", evicted);
+        assert!(
+            evicted.contains(&"obscure".to_string()),
+            "expected obscure to be evicted first, got: {:?}",
+            evicted
+        );
     }
 
     #[test]

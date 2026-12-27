@@ -9,13 +9,13 @@ use anyhow::Result;
 use clap::Parser;
 use log::{info, warn};
 
-use uv_cache_guardian::cli::{Cli, Commands, parse_size};
+use uv_cache_guardian::ci::{CiOptimizer, PrHistory, PrRecord};
+use uv_cache_guardian::cli::{parse_size, Cli, Commands};
 use uv_cache_guardian::conservation::ConservationChecker;
 use uv_cache_guardian::eviction::{DependencyProfile, EvictionStrategy, ProjectProfile};
 use uv_cache_guardian::monitor::CacheGuardian;
 use uv_cache_guardian::phase::PhaseDetector;
 use uv_cache_guardian::snapshot::SnapshotBuilder;
-use uv_cache_guardian::ci::{CiOptimizer, PrHistory, PrRecord};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -34,8 +34,8 @@ fn main() -> Result<()> {
     // Build guardian with custom budgets
     let mut guardian = CacheGuardian::new(&cache_path);
     guardian.budget.disk.max_bytes = max_disk;
-    guardian.budget.bandwidth.max_bytes_per_day = parse_size(&cli.max_bandwidth)
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    guardian.budget.bandwidth.max_bytes_per_day =
+        parse_size(&cli.max_bandwidth).map_err(|e| anyhow::anyhow!("{}", e))?;
     guardian.budget.time.max_seconds = cli.max_time_secs;
 
     // If no subcommand, default to status
@@ -62,7 +62,10 @@ fn resolve_cache_path(path: &std::path::Path) -> Result<PathBuf> {
 }
 
 fn cmd_status(guardian: &CacheGuardian, cli: &Cli) -> Result<()> {
-    info!("Checking cache status at: {}", guardian.cache_path.display());
+    info!(
+        "Checking cache status at: {}",
+        guardian.cache_path.display()
+    );
 
     let stats = guardian.measure()?;
 
@@ -106,7 +109,11 @@ fn cmd_status(guardian: &CacheGuardian, cli: &Cli) -> Result<()> {
         }
         _ => {
             println!("{}", guardian.summary(&stats));
-            println!("Phase: {} {}", phase_report.phase.emoji(), phase_report.phase.label());
+            println!(
+                "Phase: {} {}",
+                phase_report.phase.emoji(),
+                phase_report.phase.label()
+            );
             println!("Action: {}", phase_report.action);
             println!();
             for r in &conservation {
@@ -118,16 +125,15 @@ fn cmd_status(guardian: &CacheGuardian, cli: &Cli) -> Result<()> {
     Ok(())
 }
 
-fn cmd_check(
-    guardian: &CacheGuardian,
-    projects: &[PathBuf],
-    cli: &Cli,
-) -> Result<()> {
+fn cmd_check(guardian: &CacheGuardian, projects: &[PathBuf], cli: &Cli) -> Result<()> {
     info!("Running conservation check...");
     cmd_status(guardian, cli)?;
 
     if !projects.is_empty() {
-        info!("Analyzing {} project dependency profiles...", projects.len());
+        info!(
+            "Analyzing {} project dependency profiles...",
+            projects.len()
+        );
         let profiles = load_project_profiles(projects)?;
         if !profiles.is_empty() {
             let ranked = EvictionStrategy::rank_eviction_candidates(&profiles);
@@ -153,8 +159,7 @@ fn cmd_evict(
     target: &str,
     _cli: &Cli,
 ) -> Result<()> {
-    let target_bytes = parse_size(target)
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let target_bytes = parse_size(target).map_err(|e| anyhow::anyhow!("{}", e))?;
 
     let profiles = load_project_profiles(projects)?;
     if profiles.is_empty() {
@@ -164,9 +169,19 @@ fn cmd_evict(
     let evictions = EvictionStrategy::select_evictions(&profiles, target_bytes);
     let stats = guardian.measure()?;
 
-    println!("🔍 Cache size before: {}", CacheGuardian::format_bytes(stats.cache_size_bytes));
-    println!("🎯 Target to free: {}", CacheGuardian::format_bytes(target_bytes));
-    println!("\n📋 Eviction candidates ({}/{} packages):", evictions.len(), target_bytes);
+    println!(
+        "🔍 Cache size before: {}",
+        CacheGuardian::format_bytes(stats.cache_size_bytes)
+    );
+    println!(
+        "🎯 Target to free: {}",
+        CacheGuardian::format_bytes(target_bytes)
+    );
+    println!(
+        "\n📋 Eviction candidates ({}/{} packages):",
+        evictions.len(),
+        target_bytes
+    );
 
     for (i, pkg) in evictions.iter().enumerate().take(20) {
         println!("  {}. {}", i + 1, pkg);

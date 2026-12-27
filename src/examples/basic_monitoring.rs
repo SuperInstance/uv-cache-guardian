@@ -21,7 +21,10 @@ fn main() {
     match guardian.measure() {
         Ok(stats) => {
             println!("📦 Cache Statistics:");
-            println!("   Size: {}", CacheGuardian::format_bytes(stats.cache_size_bytes));
+            println!(
+                "   Size: {}",
+                CacheGuardian::format_bytes(stats.cache_size_bytes)
+            );
             println!("   Files: {}", stats.file_count);
             println!("   Packages: {}", stats.package_count);
             println!();

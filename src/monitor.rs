@@ -358,8 +358,7 @@ mod tests {
     fn test_record_download_resets_on_new_day() {
         let mut guardian = CacheGuardian::new("/tmp/uv-cache");
         guardian.budget.bandwidth.bytes_today = 900;
-        guardian.budget.bandwidth.last_reset =
-            Utc::now() - chrono::Duration::days(2);
+        guardian.budget.bandwidth.last_reset = Utc::now() - chrono::Duration::days(2);
         guardian.record_download(100);
         // Should have reset and then added 100
         assert_eq!(guardian.budget.bandwidth.bytes_today, 100);

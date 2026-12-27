@@ -54,7 +54,7 @@ impl ResourcePhase {
 pub struct PhaseDetector {
     /// Disk utilization thresholds for phase transitions.
     pub pre_transition_threshold: f64, // e.g., 0.70 = 70%
-    pub transitioning_threshold: f64,  // e.g., 0.90 = 90%
+    pub transitioning_threshold: f64, // e.g., 0.90 = 90%
     /// Whether a prune has recently been performed.
     pub recently_pruned: bool,
     /// Cached growth rate in bytes/sec (positive = growing).
@@ -74,10 +74,7 @@ impl Default for PhaseDetector {
 
 impl PhaseDetector {
     /// Create a new phase detector with custom thresholds.
-    pub fn new(
-        pre_transition_threshold: f64,
-        transitioning_threshold: f64,
-    ) -> Self {
+    pub fn new(pre_transition_threshold: f64, transitioning_threshold: f64) -> Self {
         assert!(
             pre_transition_threshold < transitioning_threshold,
             "pre_transition_threshold must be < transitioning_threshold"
@@ -137,9 +134,7 @@ impl PhaseDetector {
             ResourcePhase::Transitioning => {
                 "Aggressive eviction needed — run eviction strategy immediately"
             }
-            ResourcePhase::PostTransition => {
-                "Monitor recovery — cache was recently pruned"
-            }
+            ResourcePhase::PostTransition => "Monitor recovery — cache was recently pruned",
         }
     }
 
@@ -262,7 +257,9 @@ mod tests {
     #[test]
     fn test_recommended_actions() {
         let detector = PhaseDetector::default();
-        assert!(detector.recommended_action(ResourcePhase::Stable).contains("No action"));
+        assert!(detector
+            .recommended_action(ResourcePhase::Stable)
+            .contains("No action"));
         assert!(detector
             .recommended_action(ResourcePhase::PreTransition)
             .contains("Proactive pruning"));

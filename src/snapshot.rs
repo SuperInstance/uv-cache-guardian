@@ -188,9 +188,9 @@ impl SnapshotBuilder {
                 measured_at: Utc::now(),
             }),
             conservation: self.conservation,
-            phase: self.phase.unwrap_or(
-                crate::phase::PhaseDetector::default().report(0.0),
-            ),
+            phase: self
+                .phase
+                .unwrap_or(crate::phase::PhaseDetector::default().report(0.0)),
             projects: self.projects,
             evictions: self.evictions,
         })
@@ -247,9 +247,7 @@ mod tests {
             .reason("roundtrip test")
             .projects(vec![ProjectProfile::new(
                 "test-project",
-                crate::eviction::DependencyProfile::from_counts(
-                    vec![("numpy".to_string(), 1)],
-                ),
+                crate::eviction::DependencyProfile::from_counts(vec![("numpy".to_string(), 1)]),
                 1_000_000,
             )])
             .eviction(EvictionEntry {
@@ -276,9 +274,7 @@ mod tests {
         let tmp = TempDir::new()?;
         let path = tmp.path().join("snapshot.json");
 
-        let snapshot = CacheSnapshot::builder("test")
-            .reason("file test")
-            .build()?;
+        let snapshot = CacheSnapshot::builder("test").reason("file test").build()?;
 
         snapshot.write_json(&path)?;
         assert!(path.exists());
@@ -298,9 +294,8 @@ mod tests {
             measured_at: Utc::now(),
         };
 
-        let conservation = ConservationChecker::check_all(
-            1024, 5_000_000_000, 0, 10_000_000_000, 10, 300,
-        );
+        let conservation =
+            ConservationChecker::check_all(1024, 5_000_000_000, 0, 10_000_000_000, 10, 300);
 
         let detector = PhaseDetector::default();
         let phase = detector.report(0.01);

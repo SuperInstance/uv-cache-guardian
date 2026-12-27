@@ -17,18 +17,18 @@
 //! Intelligent eviction uses KL divergence between project dependency profiles
 //! to decide which packages to evict first.
 
-pub mod monitor;
-pub mod conservation;
-pub mod phase;
-pub mod eviction;
 pub mod ci;
-pub mod snapshot;
 pub mod cli;
+pub mod conservation;
+pub mod eviction;
+pub mod monitor;
+pub mod phase;
+pub mod snapshot;
 
-pub use monitor::{CacheGuardian, CacheStats, DiskBudget, BandwidthBudget, TimeBudget, Budget};
-pub use conservation::ConservationLaw;
-pub use phase::{PhaseDetector, ResourcePhase};
-pub use eviction::{EvictionStrategy, DependencyProfile, ProjectProfile};
 pub use ci::{CiOptimizer, PrHistory};
-pub use snapshot::CacheSnapshot;
 pub use cli::Cli;
+pub use conservation::ConservationLaw;
+pub use eviction::{DependencyProfile, EvictionStrategy, ProjectProfile};
+pub use monitor::{BandwidthBudget, Budget, CacheGuardian, CacheStats, DiskBudget, TimeBudget};
+pub use phase::{PhaseDetector, ResourcePhase};
+pub use snapshot::CacheSnapshot;

@@ -55,12 +55,7 @@ pub struct ConservationResult {
 }
 
 impl ConservationResult {
-    pub fn new(
-        law: ConservationLaw,
-        satisfied: bool,
-        current: f64,
-        limit: f64,
-    ) -> Self {
+    pub fn new(law: ConservationLaw, satisfied: bool, current: f64, limit: f64) -> Self {
         let utilization_pct = if limit > 0.0 {
             (current / limit) * 100.0
         } else {
@@ -206,9 +201,9 @@ mod tests {
     #[test]
     fn test_check_all() {
         let results = ConservationChecker::check_all(
-            5_000_000_000, // cache size = 5 GB
-            5_000_000_000, // max = 5 GB (at limit, satisfied)
-            8_000_000_000, // bandwidth today = 8 GB
+            5_000_000_000,  // cache size = 5 GB
+            5_000_000_000,  // max = 5 GB (at limit, satisfied)
+            8_000_000_000,  // bandwidth today = 8 GB
             10_000_000_000, // max = 10 GB
             300,            // elapsed = 300s
             300,            // max = 300s (at limit, satisfied)
