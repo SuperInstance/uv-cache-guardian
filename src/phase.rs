@@ -94,7 +94,8 @@ impl PhaseDetector {
             return ResourcePhase::PostTransition;
         }
 
-        if disk_utilization >= self.transitioning_threshold {
+        // An unknown (NaN) utilisation is never reported as stable.
+        if disk_utilization.is_nan() || disk_utilization >= self.transitioning_threshold {
             ResourcePhase::Transitioning
         } else if disk_utilization >= self.pre_transition_threshold {
             // In PreTransition, we check growth rate for confirmation

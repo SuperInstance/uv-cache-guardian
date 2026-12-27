@@ -48,16 +48,17 @@ impl DependencyProfile {
 
     /// Create a profile where every package has equal probability (uniform).
     pub fn uniform(packages: &[String]) -> Self {
-        let n = packages.len() as f64;
+        let unique: std::collections::BTreeSet<&String> = packages.iter().collect();
+        let n = unique.len() as f64;
         let mut dist = BTreeMap::new();
         if n > 0.0 {
             let prob = 1.0 / n;
-            for pkg in packages {
+            for &pkg in &unique {
                 dist.insert(pkg.clone(), prob);
             }
         }
         Self {
-            total_packages: packages.len(),
+            total_packages: unique.len(),
             distribution: dist,
         }
     }
@@ -249,32 +250,95 @@ impl EvictionStrategy {
             })
             .collect();
 
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         scores
     }
 
-    /// Select packages to evict until target_bytes are freed.
-    /// Returns list of package names to evict, sorted by eviction priority.
+    /// Packages to evict to free about `target_bytes`, taking projects in
+    /// ranked order. A package that any other project also uses is never
+    /// listed. Each package is taken to be an equal share of its project's
+    /// `cache_size_bytes`; with a size of 0 (not known) nothing counts towards
+    /// the target.
     pub fn select_evictions(projects: &[ProjectProfile], target_bytes: u64) -> Vec<String> {
+        let mut users: BTreeMap<&str, usize> = BTreeMap::new();
+        for project in projects {
+            for pkg in project.profile.distribution.keys() {
+                *users.entry(pkg.as_str()).or_insert(0) += 1;
+            }
+        }
         let ranked = Self::rank_eviction_candidates(projects);
         let mut freed = 0u64;
         let mut evicted = Vec::new();
 
         for (project, _score) in &ranked {
-            if freed >= target_bytes {
-                break;
-            }
-            // Evict all packages of this project
+            let share = project.cache_size_bytes / project.profile.distribution.len().max(1) as u64;
             for pkg in project.profile.distribution.keys() {
-                evicted.push(pkg.clone());
-                freed = freed.saturating_add(
-                    project.cache_size_bytes / project.profile.total_packages.max(1) as u64,
-                );
+                if freed >= target_bytes {
+                    return evicted;
+                }
+                if users.get(pkg.as_str()) == Some(&1) {
+                    evicted.push(pkg.clone());
+                    freed = freed.saturating_add(share);
+                }
             }
         }
 
         evicted
     }
+}
+
+/// Package names listed in a `uv.lock` file or a requirements file, in the
+/// normalised form of PEP 503, plus the lines that were not understood (such
+/// as `-r other.txt` or a URL), which the caller should report.
+pub fn parse_packages(content: &str, is_lock: bool) -> (Vec<String>, Vec<String>) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut skipped = Vec::new();
+    if is_lock {
+        // One `[[package]]` table per package; the project itself has an
+        // editable or virtual source and is left out.
+        for table in content.split("[[package]]").skip(1) {
+            let mut name = None;
+            let mut local = false;
+            for line in table.lines().take_while(|l| !l.starts_with('[')) {
+                if let Some(value) = line.strip_prefix("name = ") {
+                    name = Some(value.trim().trim_matches('"'));
+                } else if let Some(value) = line.strip_prefix("source = ") {
+                    local = value.contains("editable") || value.contains("virtual");
+                }
+            }
+            if let (Some(name), false) = (name, local) {
+                names.insert(normalise(name));
+            }
+        }
+    } else {
+        for raw in content.lines() {
+            let line = raw.split(" #").next().unwrap_or("").trim();
+            let line = line.trim_end_matches('\\').trim_end();
+            if line.is_empty() || line.starts_with('#') || line.starts_with("--hash") {
+                continue;
+            }
+            let end = line
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)))
+                .unwrap_or(line.len());
+            let (name, rest) = line.split_at(end);
+            let rest = rest.trim_start();
+            let follows = rest.is_empty() || rest.starts_with(|c| "=<>~!@;([".contains(c));
+            if name.starts_with(|c: char| c.is_ascii_alphanumeric()) && follows {
+                names.insert(normalise(name));
+            } else {
+                skipped.push(line.to_string());
+            }
+        }
+    }
+    (names.into_iter().collect(), skipped)
+}
+
+fn normalise(name: &str) -> String {
+    name.to_ascii_lowercase()
+        .split(['-', '_', '.'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 #[cfg(test)]

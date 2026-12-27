@@ -30,18 +30,12 @@ fn main() {
             println!();
 
             // 2. Check conservation laws
+            // Only disk use is measured here.
             let disk_limit = guardian.budget.disk.max_bytes;
-            let bw_limit = guardian.budget.bandwidth.max_bytes_per_day;
-            let time_limit = guardian.budget.time.max_seconds;
-
-            let results = ConservationChecker::check_all(
+            let results = [ConservationChecker::check_disk(
                 stats.cache_size_bytes,
                 disk_limit,
-                0, // no bandwidth tracking yet
-                bw_limit,
-                0, // no active run
-                time_limit,
-            );
+            )];
 
             println!("⚖️  Conservation Laws:");
             for r in &results {

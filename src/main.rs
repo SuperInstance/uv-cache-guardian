@@ -7,15 +7,17 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use log::{info, warn};
+use log::info;
 
 use uv_cache_guardian::ci::{CiOptimizer, PrHistory, PrRecord};
 use uv_cache_guardian::cli::{parse_size, Cli, Commands};
 use uv_cache_guardian::conservation::ConservationChecker;
-use uv_cache_guardian::eviction::{DependencyProfile, EvictionStrategy, ProjectProfile};
+use uv_cache_guardian::eviction::{
+    parse_packages, DependencyProfile, EvictionStrategy, ProjectProfile,
+};
 use uv_cache_guardian::monitor::CacheGuardian;
 use uv_cache_guardian::phase::PhaseDetector;
-use uv_cache_guardian::snapshot::SnapshotBuilder;
+use uv_cache_guardian::snapshot::{CacheSnapshot, SnapshotBuilder};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -28,23 +30,33 @@ fn main() -> Result<()> {
     let cache_path = resolve_cache_path(&cli.cache_path)?;
 
     // Parse sizes
-    let max_disk = parse_size(&cli.max_disk).map_err(|e| anyhow::anyhow!("{}", e))?;
-    let _max_bandwidth = parse_size(&cli.max_bandwidth).map_err(|e| anyhow::anyhow!("{}", e))?; // used below
+    let max_disk = parse_size(&cli.max_disk).map_err(anyhow::Error::msg)?;
+    if max_disk == 0 {
+        anyhow::bail!("--max-disk must be more than 0");
+    }
+    if cli.max_bandwidth.is_some() || cli.max_time_secs.is_some() {
+        anyhow::bail!("--max-bandwidth and --max-time-secs are not supported: neither is measured");
+    }
+    if !["text", "json", "csv"].contains(&cli.format.as_str()) {
+        anyhow::bail!("--format must be text, json or csv");
+    }
 
-    // Build guardian with custom budgets
     let mut guardian = CacheGuardian::new(&cache_path);
     guardian.budget.disk.max_bytes = max_disk;
-    guardian.budget.bandwidth.max_bytes_per_day =
-        parse_size(&cli.max_bandwidth).map_err(|e| anyhow::anyhow!("{}", e))?;
-    guardian.budget.time.max_seconds = cli.max_time_secs;
 
-    // If no subcommand, default to status
     match &cli.command {
         Some(Commands::Check { projects }) => cmd_check(&guardian, projects, &cli)?,
         Some(Commands::Analyze { history }) => cmd_analyze(history, &cli)?,
-        Some(Commands::Evict { projects, target }) => cmd_evict(&guardian, projects, target, &cli)?,
+        Some(Commands::Evict { projects, target }) => {
+            if target.is_some() {
+                anyhow::bail!("--target is not supported: package sizes are not measured");
+            }
+            cmd_evict(projects)?
+        }
         Some(Commands::Snapshot) => cmd_snapshot(&guardian, &cli)?,
-        Some(Commands::Status) | None => cmd_status(&guardian, &cli)?,
+        Some(Commands::Status) | None => {
+            cmd_status(&guardian, &cli)?;
+        }
     }
 
     Ok(())
@@ -52,7 +64,7 @@ fn main() -> Result<()> {
 
 fn resolve_cache_path(path: &std::path::Path) -> Result<PathBuf> {
     let path_str = path.to_string_lossy().to_string();
-    if path_str.starts_with('~') {
+    if path_str == "~" || path_str.starts_with("~/") {
         let home = std::env::var("HOME")
             .map_err(|_| anyhow::anyhow!("Cannot expand ~ without HOME env var"))?;
         Ok(PathBuf::from(path_str.replacen('~', &home, 1)))
@@ -61,167 +73,158 @@ fn resolve_cache_path(path: &std::path::Path) -> Result<PathBuf> {
     }
 }
 
-fn cmd_status(guardian: &CacheGuardian, cli: &Cli) -> Result<()> {
+/// Measures the cache and checks the disk budget, the only one measured.
+fn status_snapshot(guardian: &CacheGuardian, source: &str, reason: &str) -> Result<CacheSnapshot> {
     info!(
         "Checking cache status at: {}",
         guardian.cache_path.display()
     );
-
     let stats = guardian.measure()?;
+    let max = guardian.budget.disk.max_bytes;
+    let disk = ConservationChecker::check_disk(stats.cache_size_bytes, max);
+    let phase = PhaseDetector::default().report(stats.cache_size_bytes as f64 / max as f64);
+    SnapshotBuilder::new(source)
+        .reason(reason)
+        .stats(stats)
+        .conservation(vec![disk])
+        .phase(phase)
+        .build()
+}
 
-    // Conservation checks
-    let conservation = ConservationChecker::check_all(
-        stats.cache_size_bytes,
-        guardian.budget.disk.max_bytes,
-        guardian.budget.bandwidth.bytes_today,
-        guardian.budget.bandwidth.max_bytes_per_day,
-        0, // no active run
-        guardian.budget.time.max_seconds,
-    );
+/// Returns whether the disk budget is met.
+fn cmd_status(guardian: &CacheGuardian, cli: &Cli) -> Result<bool> {
+    let snapshot = status_snapshot(guardian, "cli-status", "status check")?;
+    let met = snapshot.conservation.iter().all(|r| r.satisfied);
 
-    // Phase detection
-    let disk_util = stats.cache_size_bytes as f64 / guardian.budget.disk.max_bytes as f64;
-    let detector = PhaseDetector::default();
-    let phase_report = detector.report(disk_util);
-
-    match cli.format.as_str() {
-        "json" => {
-            let snapshot = SnapshotBuilder::new("cli-status")
-                .reason("status check")
-                .stats(stats)
-                .conservation(conservation)
-                .phase(phase_report)
-                .build()?;
-            println!("{}", snapshot.to_json_pretty()?);
-        }
+    let text = match cli.format.as_str() {
+        "json" => snapshot.to_json_pretty()?,
         "csv" => {
-            println!("resource,current,limit,utilization_pct,satisfied");
-            for r in &conservation {
-                println!(
+            let mut rows = vec!["resource,current,limit,utilization_pct,satisfied".to_string()];
+            for r in &snapshot.conservation {
+                rows.push(format!(
                     "{},{},{},{},{}",
                     r.law.label(),
                     r.current,
                     r.limit,
                     r.utilization_pct,
                     r.satisfied,
-                );
+                ));
             }
+            rows.join("\n")
         }
         _ => {
-            println!("{}", guardian.summary(&stats));
-            println!(
-                "Phase: {} {}",
-                phase_report.phase.emoji(),
-                phase_report.phase.label()
-            );
-            println!("Action: {}", phase_report.action);
-            println!();
-            for r in &conservation {
-                println!("{}", r.message);
-            }
+            let phase = &snapshot.phase;
+            let mut lines = vec![
+                format!(
+                    "📦 Cache: {} / {}",
+                    CacheGuardian::format_bytes(snapshot.stats.cache_size_bytes),
+                    CacheGuardian::format_bytes(guardian.budget.disk.max_bytes),
+                ),
+                format!("Phase: {} {}", phase.phase.emoji(), phase.phase.label()),
+                format!("Action: {} (growth is not measured)", phase.action),
+                String::new(),
+            ];
+            lines.extend(snapshot.conservation.iter().map(|r| r.message.clone()));
+            lines.push("🌐 Bandwidth: not measured".to_string());
+            lines.push("⏱ Time: not measured".to_string());
+            lines.join("\n")
         }
-    }
+    };
 
-    Ok(())
+    match &cli.output {
+        Some(path) => std::fs::write(path, text + "\n")?,
+        None => println!("{text}"),
+    }
+    Ok(met)
 }
 
 fn cmd_check(guardian: &CacheGuardian, projects: &[PathBuf], cli: &Cli) -> Result<()> {
     info!("Running conservation check...");
-    cmd_status(guardian, cli)?;
+    let met = cmd_status(guardian, cli)?;
 
+    // If project files provided, analyze dependency profiles
     if !projects.is_empty() {
-        info!(
-            "Analyzing {} project dependency profiles...",
-            projects.len()
-        );
         let profiles = load_project_profiles(projects)?;
-        if !profiles.is_empty() {
-            let ranked = EvictionStrategy::rank_eviction_candidates(&profiles);
-            println!("\n📊 Project profile analysis:");
-            for (i, (profile, score)) in ranked.iter().enumerate() {
-                println!(
-                    "  {}. {} — eviction score: {:.4}, cache: {}",
-                    i + 1,
-                    profile.name,
-                    score,
-                    CacheGuardian::format_bytes(profile.cache_size_bytes)
-                );
-            }
+        let ranked = EvictionStrategy::rank_eviction_candidates(&profiles);
+        // Standard error keeps JSON and CSV output readable by programs.
+        eprintln!("\n📊 Project profile analysis:");
+        for (i, (profile, score)) in ranked.iter().enumerate() {
+            eprintln!(
+                "  {}. {} — eviction score: {:.4}",
+                i + 1,
+                profile.name,
+                score
+            );
         }
     }
 
+    if !met {
+        anyhow::bail!("the cache is over its disk budget");
+    }
     Ok(())
 }
 
-fn cmd_evict(
-    guardian: &CacheGuardian,
-    projects: &[PathBuf],
-    target: &str,
-    _cli: &Cli,
-) -> Result<()> {
-    let target_bytes = parse_size(target).map_err(|e| anyhow::anyhow!("{}", e))?;
-
+fn cmd_evict(projects: &[PathBuf]) -> Result<()> {
     let profiles = load_project_profiles(projects)?;
     if profiles.is_empty() {
         anyhow::bail!("No project profiles loaded. Provide valid dependency files.");
     }
 
-    let evictions = EvictionStrategy::select_evictions(&profiles, target_bytes);
-    let stats = guardian.measure()?;
+    // Sizes are not measured (0), so every unshared package is listed.
+    let evictions = EvictionStrategy::select_evictions(&profiles, u64::MAX);
 
     println!(
-        "🔍 Cache size before: {}",
-        CacheGuardian::format_bytes(stats.cache_size_bytes)
+        "📋 Packages used by only one of the {} project file(s): {}",
+        profiles.len(),
+        evictions.len()
     );
-    println!(
-        "🎯 Target to free: {}",
-        CacheGuardian::format_bytes(target_bytes)
-    );
-    println!(
-        "\n📋 Eviction candidates ({}/{} packages):",
-        evictions.len(),
-        target_bytes
-    );
-
-    for (i, pkg) in evictions.iter().enumerate().take(20) {
+    for (i, pkg) in evictions.iter().enumerate() {
         println!("  {}. {}", i + 1, pkg);
     }
+    println!("\n⚠️  Nothing was removed. To apply: `uv cache clean <package>`.");
 
-    if evictions.len() > 20 {
-        println!("  ... and {} more", evictions.len() - 20);
-    }
-
-    println!("\n⚠️  To apply: run `uv cache prune` or remove the listed packages manually.");
     Ok(())
 }
 
 fn cmd_analyze(history_path: &PathBuf, cli: &Cli) -> Result<()> {
     let mut rdr = csv::ReaderBuilder::new()
         .flexible(true)
+        .has_headers(false)
         .from_path(history_path)
         .map_err(|e| anyhow::anyhow!("Failed to read CSV history: {}", e))?;
 
     let mut history = PrHistory::new();
-
-    for result in rdr.records() {
+    for (row, result) in rdr.records().enumerate() {
         let record = result.map_err(|e| anyhow::anyhow!("CSV parse error: {}", e))?;
-        let pr_id = record.get(0).unwrap_or("unknown").to_string();
-        let packages: Vec<String> = record
-            .get(1)
-            .unwrap_or("")
+        // A header row is optional.
+        if row == 0 && record.get(0).map(str::trim) == Some("pr_id") {
+            continue;
+        }
+        if record.len() != 4 {
+            anyhow::bail!(
+                "row {}: expected pr_id,packages,total_bytes,duration_seconds",
+                row + 1
+            );
+        }
+        let number = |i: usize| -> Result<u64> {
+            record[i]
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("row {}: not a whole number: {}", row + 1, &record[i]))
+        };
+        let pr_id = record[0].to_string();
+        let packages: Vec<String> = record[1]
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let bytes: u64 = record.get(2).unwrap_or("0").parse().unwrap_or(0);
-        let duration: u64 = record.get(3).unwrap_or("0").parse().unwrap_or(0);
 
         history.add(PrRecord {
             pr_id,
             timestamp: chrono::Utc::now(),
             packages_downloaded: packages,
-            total_bytes: bytes,
-            duration_seconds: duration,
+            total_bytes: number(2)?,
+            duration_seconds: number(3)?,
             cache_warmed: false,
         });
     }
@@ -238,10 +241,6 @@ fn cmd_analyze(history_path: &PathBuf, cli: &Cli) -> Result<()> {
             println!("========================");
             println!("Records analyzed: {}", report.total_records);
             println!("Total downloads: {}", report.total_downloads);
-            println!(
-                "Estimated savings: {}",
-                CacheGuardian::format_bytes(report.estimated_savings_bytes)
-            );
             println!();
 
             println!("Top packages:");
@@ -258,11 +257,7 @@ fn cmd_analyze(history_path: &PathBuf, cli: &Cli) -> Result<()> {
 
             println!("Cache warming suggestions:");
             for suggestion in &report.warming_suggestions {
-                println!(
-                    "  🔥 {} — save {}",
-                    suggestion.suggestion,
-                    CacheGuardian::format_bytes(suggestion.estimated_savings_bytes)
-                );
+                println!("  🔥 {}", suggestion.suggestion);
             }
         }
     }
@@ -271,27 +266,7 @@ fn cmd_analyze(history_path: &PathBuf, cli: &Cli) -> Result<()> {
 }
 
 fn cmd_snapshot(guardian: &CacheGuardian, cli: &Cli) -> Result<()> {
-    let stats = guardian.measure()?;
-
-    let conservation = ConservationChecker::check_all(
-        stats.cache_size_bytes,
-        guardian.budget.disk.max_bytes,
-        guardian.budget.bandwidth.bytes_today,
-        guardian.budget.bandwidth.max_bytes_per_day,
-        0,
-        guardian.budget.time.max_seconds,
-    );
-
-    let disk_util = stats.cache_size_bytes as f64 / guardian.budget.disk.max_bytes as f64;
-    let detector = PhaseDetector::default();
-    let phase_report = detector.report(disk_util);
-
-    let snapshot = SnapshotBuilder::new("cli-snapshot")
-        .reason("manual snapshot")
-        .stats(stats)
-        .conservation(conservation)
-        .phase(phase_report)
-        .build()?;
+    let snapshot = status_snapshot(guardian, "cli-snapshot", "manual snapshot")?;
 
     if let Some(output_path) = &cli.output {
         snapshot.write_json(output_path)?;
@@ -305,63 +280,28 @@ fn cmd_snapshot(guardian: &CacheGuardian, cli: &Cli) -> Result<()> {
 
 fn load_project_profiles(project_paths: &[PathBuf]) -> Result<Vec<ProjectProfile>> {
     let mut profiles = Vec::new();
-
     for path in project_paths {
-        if !path.exists() {
-            warn!("Project file not found: {}", path.display());
-            continue;
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {}", path.display(), e))?;
+        let name = path.display().to_string();
+        let is_lock = path.extension().is_some_and(|e| e == "lock");
+        if path.extension().is_some_and(|e| e == "toml") {
+            anyhow::bail!("{name}: TOML project files are not supported; give uv.lock");
         }
-
-        let content = std::fs::read_to_string(path)?;
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.to_string_lossy().to_string());
-
-        // Parse packages from dependency files (simple line-by-line for requirements.txt / uv.lock)
-        let packages: Vec<(String, u64)> = content
-            .lines()
-            .filter(|line| {
-                let line = line.trim();
-                !line.is_empty()
-                    && !line.starts_with('#')
-                    && !line.starts_with("//")
-                    && !line.starts_with('[')
-                    && !line.starts_with("version")
-                    && !line.starts_with("resolution")
-                    && !line.starts_with("requires")
-                // Skip common dep file headers/metadata
-            })
-            .filter_map(|line| {
-                // Handle "package==version" or "package>=version" format
-                let pkg = line
-                    .split(['=', '>', '<', '~', '!', '@', ';'])
-                    .next()
-                    .unwrap_or(line)
-                    .trim()
-                    .to_string();
-                if pkg.is_empty() || pkg.contains(' ') || pkg.contains('\t') {
-                    None
-                } else {
-                    Some((pkg, 1u64))
-                }
-            })
-            .collect();
-
+        let (packages, skipped) = parse_packages(&content, is_lock);
+        for line in skipped {
+            eprintln!("warning: {name}: line not understood, left out: {line}");
+        }
         if packages.is_empty() {
-            warn!("No packages found in: {}", path.display());
-            continue;
+            anyhow::bail!("no packages found in {name}");
         }
 
-        let profile = DependencyProfile::from_counts(packages);
-        let project = ProjectProfile::new(name, profile, 1_000_000); // default 1MB estimate
-
-        profiles.push(project);
+        let profile = DependencyProfile::from_counts(packages.into_iter().map(|p| (p, 1)));
+        // Size 0: not measured.
+        profiles.push(ProjectProfile::new(name, profile, 0));
     }
-
     Ok(profiles)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,8 +337,7 @@ mod tests {
     #[test]
     fn test_load_project_profiles_missing_file() {
         let result = load_project_profiles(&[PathBuf::from("/nonexistent/req.txt")]);
-        assert!(result.is_ok()); // should warn, not error
-        let profiles = result.unwrap();
-        assert!(profiles.is_empty());
+        // A project left out would make its packages look unshared.
+        assert!(result.is_err());
     }
 }

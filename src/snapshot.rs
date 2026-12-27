@@ -78,12 +78,12 @@ impl CacheSnapshot {
 
     /// Serialize to pretty JSON string.
     pub fn to_json_pretty(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        loadable(serde_json::to_string_pretty(self)?)
     }
 
     /// Serialize to compact JSON string.
     pub fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
+        loadable(serde_json::to_string(self)?)
     }
 
     /// Write the snapshot to a file as JSON.
@@ -101,7 +101,8 @@ impl CacheSnapshot {
 
     /// Get a one-line summary of this snapshot.
     pub fn summary_line(&self) -> String {
-        let all_satisfied = self.conservation.iter().all(|r| r.satisfied);
+        let all_satisfied =
+            !self.conservation.is_empty() && self.conservation.iter().all(|r| r.satisfied);
         let status = if all_satisfied { "✅" } else { "⚠️" };
 
         format!(
@@ -115,6 +116,12 @@ impl CacheSnapshot {
             self.projects.len(),
         )
     }
+}
+
+/// JSON has no NaN or infinity: refuse text that would not load again.
+fn loadable(json: String) -> Result<String> {
+    serde_json::from_str::<CacheSnapshot>(&json)?;
+    Ok(json)
 }
 
 /// Builder pattern for constructing cache snapshots.

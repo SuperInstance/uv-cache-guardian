@@ -92,7 +92,8 @@ impl PrHistory {
         overlapping
     }
 
-    /// Estimate bytes that could be saved if overlapping packages were cached.
+    /// Downloads of shared packages times an assumed 10 MB. This is not a
+    /// measurement, and it is left out of serialised reports.
     pub fn potential_savings(&self, window_hours: i64) -> u64 {
         let overlapping: HashSet<String> = self
             .overlapping_downloads(window_hours)
@@ -127,7 +128,7 @@ impl PrHistory {
                 .iter()
                 .filter(|r| r.packages_downloaded.contains(&pkg))
                 .map(|r| r.total_bytes)
-                .sum();
+                .fold(0u64, u64::saturating_add);
 
             let pkg_name = pkg.clone();
             suggestions.push(WarmingSuggestion {
@@ -155,6 +156,9 @@ impl PrHistory {
 pub struct WarmingSuggestion {
     pub package: String,
     pub affected_prs: Vec<String>,
+    /// All bytes of the PRs that downloaded the package: an upper bound far
+    /// above what warming it would save. Not serialised.
+    #[serde(skip)]
     pub estimated_savings_bytes: u64,
     pub suggestion: String,
 }
@@ -236,6 +240,8 @@ pub struct CiReport {
     pub top_packages: Vec<(String, usize)>,
     pub overlapping_packages: Vec<String>,
     pub warming_suggestions: Vec<WarmingSuggestion>,
+    /// See [`PrHistory::potential_savings`]: an assumption, not serialised.
+    #[serde(skip)]
     pub estimated_savings_bytes: u64,
     pub analysis_window_hours: i64,
 }

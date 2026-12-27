@@ -14,31 +14,31 @@ use clap::{Parser, Subcommand};
 #[command(long_about = None)]
 pub struct Cli {
     /// Path to uv's cache directory.
-    #[arg(short, long, default_value = "~/.cache/uv")]
+    #[arg(short, long, global = true, default_value = "~/.cache/uv")]
     pub cache_path: PathBuf,
 
     /// Maximum disk cache size (e.g., "5GB", "500MB").
-    #[arg(long, default_value = "5GB")]
+    #[arg(long, default_value = "5GB", global = true)]
     pub max_disk: String,
 
-    /// Maximum daily bandwidth (e.g., "10GB", "1GB").
-    #[arg(long, default_value = "10GB")]
-    pub max_bandwidth: String,
+    /// Not supported: bandwidth is not measured.
+    #[arg(long, global = true, hide = true)]
+    pub max_bandwidth: Option<String>,
 
-    /// Maximum CI run time in seconds.
-    #[arg(long, default_value = "300")]
-    pub max_time_secs: u64,
+    /// Not supported: run time is not measured.
+    #[arg(long, global = true, hide = true)]
+    pub max_time_secs: Option<u64>,
 
     /// Output format: "text", "json", or "csv"
-    #[arg(long, default_value = "text")]
+    #[arg(long, default_value = "text", global = true)]
     pub format: String,
 
     /// Enable verbose logging.
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     pub verbose: bool,
 
     /// Output file for snapshot.
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     pub output: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -66,8 +66,8 @@ pub enum Commands {
         projects: Vec<PathBuf>,
 
         /// Target bytes to free (e.g., "1GB", "500MB").
-        #[arg(short, long, default_value = "1GB")]
-        target: String,
+        #[arg(short, long, hide = true)]
+        target: Option<String>,
     },
     /// Generate a snapshot of current state.
     Snapshot,
@@ -91,10 +91,14 @@ pub fn parse_size(size_str: &str) -> Result<u64, String> {
     };
 
     let num: f64 = num_str
+        .trim()
         .parse()
         .map_err(|_| format!("Invalid size: {}", size_str))?;
-
-    Ok((num * unit as f64) as u64)
+    let bytes = num * unit as f64;
+    if !(bytes >= 0.0 && bytes < u64::MAX as f64) {
+        return Err(format!("Invalid size: {}", size_str));
+    }
+    Ok(bytes as u64)
 }
 
 #[cfg(test)]

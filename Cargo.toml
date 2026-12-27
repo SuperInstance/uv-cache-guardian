@@ -1,13 +1,14 @@
 [package]
 name = "uv-cache-guardian"
-version = "0.1.0"
+version = "0.2.0"
+exclude = ["AGENT.md", "memory/"]
 edition = "2021"
-description = "Resource-aware caching for uv — monitors cache size, bandwidth, and install time. Conservation laws for disk, bandwidth, and CI time budgets."
+description = "Checks the size of the uv cache against a disk budget and compares project dependency lists"
 authors = ["Guardian Contributors"]
 keywords = ["uv", "cache", "ci", "python", "package-management"]
 categories = ["development-tools::build-utils", "command-line-utilities"]
 repository = "https://github.com/SuperInstance/uv-cache-guardian"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
