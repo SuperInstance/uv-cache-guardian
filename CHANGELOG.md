@@ -11,6 +11,8 @@
 - `analyze` no longer drops the first row of a history without a header, and rejects bad numbers.
 - Savings estimates based on assumed sizes are no longer printed or serialised.
 - Negative, NaN and oversize sizes are rejected; a snapshot that would not load again is an error.
+- Very large counts and time windows no longer panic; a `uv.lock` package whose registry address contains "virtual" or "editable" is no longer left out.
+- The README examples compile.
 - Licence: MIT.
 - One older test expected a missing project file to be skipped; it now expects an error.
 - Removed the README's cost table: it was not measured.

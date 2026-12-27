@@ -1,7 +1,7 @@
 //! uv-cache-guardian — resource-aware caching for uv package management.
 //!
-//! This binary provides a CLI interface for monitoring uv's cache, enforcing
-//! conservation laws, detecting resource phases, and optimizing CI pipelines.
+//! This binary checks the size of uv's cache against a disk budget, compares
+//! project dependency lists, and lists repeated downloads in a CI history.
 
 use std::path::PathBuf;
 

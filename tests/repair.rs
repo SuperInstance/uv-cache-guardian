@@ -121,3 +121,28 @@ fn impossible_sizes_are_errors() {
         assert!(parse_size(s).is_err(), "{s}");
     }
 }
+
+#[test]
+fn a_registry_address_does_not_make_a_package_local() {
+    let lock = "[[package]]\nname = \"six\"\nsource = { registry = \"https://virtual.example/editable\" }\n";
+    assert_eq!(parse_packages(lock, true).0, vec!["six"]);
+}
+
+#[test]
+fn huge_counts_and_windows_do_not_panic() {
+    let p = DependencyProfile::from_counts([("a".to_string(), u64::MAX), ("b".to_string(), 1)]);
+    assert!(p.distribution["a"] > 0.9);
+    let mut history = uv_cache_guardian::ci::PrHistory::new();
+    history.add(uv_cache_guardian::ci::PrRecord {
+        pr_id: "1".into(),
+        timestamp: chrono::Utc::now(),
+        packages_downloaded: vec!["a".into()],
+        total_bytes: 1,
+        duration_seconds: 1,
+        cache_warmed: false,
+    });
+    for hours in [i64::MAX, i64::MIN, 1_000_000_000_000] {
+        history.potential_savings(hours);
+        history.warming_suggestions(hours);
+    }
+}

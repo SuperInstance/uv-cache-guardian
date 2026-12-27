@@ -6,8 +6,7 @@ use clap::{Parser, Subcommand};
 
 /// uv-cache-guardian — resource-aware caching for uv package management.
 ///
-/// uv is fast. This makes it smart about resources.
-/// Your CI cache budget is $50/month. This keeps it there.
+/// Checks the uv cache against a disk budget. It removes nothing.
 #[derive(Parser, Debug)]
 #[command(name = "uv-cache-guardian")]
 #[command(version, about)]

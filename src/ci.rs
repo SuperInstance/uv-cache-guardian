@@ -67,7 +67,7 @@ impl PrHistory {
     /// These are candidates for cache warming.
     pub fn overlapping_downloads(&self, window_hours: i64) -> Vec<String> {
         let mut package_prs: HashMap<String, HashSet<String>> = HashMap::new();
-        let cutoff = Utc::now() - chrono::Duration::hours(window_hours);
+        let cutoff = window_start(window_hours);
 
         for record in &self.records {
             if record.timestamp < cutoff {
@@ -99,7 +99,7 @@ impl PrHistory {
             .overlapping_downloads(window_hours)
             .into_iter()
             .collect();
-        let cutoff = Utc::now() - chrono::Duration::hours(window_hours);
+        let cutoff = window_start(window_hours);
 
         self.records
             .iter()
@@ -149,6 +149,19 @@ impl PrHistory {
         suggestions.sort_by_key(|b| std::cmp::Reverse(b.estimated_savings_bytes));
         suggestions
     }
+}
+
+/// The start of the window; a window too long for a date covers everything
+/// (or, when negative, nothing).
+fn window_start(window_hours: i64) -> DateTime<Utc> {
+    let end = if window_hours < 0 {
+        DateTime::<Utc>::MAX_UTC
+    } else {
+        DateTime::<Utc>::MIN_UTC
+    };
+    chrono::Duration::try_hours(window_hours)
+        .and_then(|span| Utc::now().checked_sub_signed(span))
+        .unwrap_or(end)
 }
 
 /// A suggestion to warm the cache for a particular package.

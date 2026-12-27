@@ -157,7 +157,7 @@ Cache warming suggestions:
 
 Create a CSV with columns `pr_id,packages,total_bytes,duration_seconds` (a header row is optional):
 
-```
+```text
 PR-1234,"numpy,pandas,python-dateutil,pytz",45000000,45
 PR-1235,"numpy,scipy,scikit-learn,joblib",85000000,90
 PR-1236,"flask,requests,jinja2,werkzeug,numpy",30000000,35
@@ -174,12 +174,15 @@ uv-cache-guardian snapshot --output audit-2026-06-01.json
 # Read it back programmatically
 ```
 
-```rust
+```rust,no_run
 use uv_cache_guardian::snapshot::CacheSnapshot;
 
-let snapshot = CacheSnapshot::from_json_file("audit-2026-06-01.json")?;
-println!("{}", snapshot.summary_line());
-// ✅ [2026-06-01 12:00:00 UTC] Cache: 3.42 GB - 1 conservation check(s), phase: Stable (No action needed), 0 project(s)
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let snapshot = CacheSnapshot::from_json_file("audit-2026-06-01.json")?;
+    println!("{}", snapshot.summary_line());
+    // ✅ [2026-06-01 12:00:00 UTC] Cache: 3.42 GB - 1 conservation check(s), phase: Stable (No action needed), 0 project(s)
+    Ok(())
+}
 ```
 
 ## Library Usage
@@ -193,32 +196,36 @@ uv-cache-guardian = "0.2"
 
 ### Programmatic API
 
-```rust
+```rust,no_run
 use uv_cache_guardian::monitor::CacheGuardian;
 use uv_cache_guardian::conservation::ConservationChecker;
 use uv_cache_guardian::phase::PhaseDetector;
 
-// Monitor cache
-// Give a real path: the library does not expand `~`.
-let guardian = CacheGuardian::new("/home/me/.cache/uv");
-let stats = guardian.measure()?;
-println!("Cache size: {}", CacheGuardian::format_bytes(stats.cache_size_bytes));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Monitor cache
+    // Give a real path: the library does not expand `~`.
+    let guardian = CacheGuardian::new("/home/me/.cache/uv");
+    let stats = guardian.measure()?;
+    println!("Cache size: {}", CacheGuardian::format_bytes(stats.cache_size_bytes));
 
-// Check conservation
-let results = ConservationChecker::check_all(
-    stats.cache_size_bytes, 5_000_000_000,  // disk
-    0, 10_000_000_000,                      // bandwidth
-    0, 300,                                  // time
-);
-for r in &results {
-    println!("{}", r.message);
+    // Check conservation
+    let results = ConservationChecker::check_all(
+        stats.cache_size_bytes, 5_000_000_000,  // disk
+        0, 10_000_000_000,                      // bandwidth
+        0, 300,                                  // time
+    );
+    for r in &results {
+        println!("{}", r.message);
+    }
+
+    // Detect phase
+    let detector = PhaseDetector::default();
+    let disk_util = stats.cache_size_bytes as f64 / 5_000_000_000.0;
+    let phase = detector.detect(disk_util);
+    println!("Phase: {} {}", phase.emoji(), phase.label());
+
+    Ok(())
 }
-
-// Detect phase
-let detector = PhaseDetector::default();
-let disk_util = stats.cache_size_bytes as f64 / 5_000_000_000.0;
-let phase = detector.detect(disk_util);
-println!("Phase: {} {}", phase.emoji(), phase.label());
 ```
 
 ### Dependency Profiling & Eviction
@@ -231,7 +238,7 @@ use uv_cache_guardian::eviction::{
 let proj_a = ProjectProfile::new(
     "data-science",
     DependencyProfile::from_counts(
-        vec![("numpy", 3), ("pandas", 2)],
+        vec![("numpy".to_string(), 3), ("pandas".to_string(), 2)],
     ),
     50_000_000,
 );
@@ -239,7 +246,7 @@ let proj_a = ProjectProfile::new(
 let proj_b = ProjectProfile::new(
     "web-app",
     DependencyProfile::from_counts(
-        vec![("flask", 2), ("requests", 1)],
+        vec![("flask".to_string(), 2), ("requests".to_string(), 1)],
     ),
     20_000_000,
 );
@@ -253,7 +260,7 @@ for (project, score) in &ranked {
 
 ## Architecture
 
-```
+```text
 uv-cache-guardian/
 ├── src/
 │   ├── main.rs          — CLI entrypoint

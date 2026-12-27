@@ -28,7 +28,7 @@ impl DependencyProfile {
         for (pkg, count) in packages {
             if count > 0 {
                 *dist.entry(pkg.clone()).or_insert(0.0) += count as f64;
-                total += count;
+                total = total.saturating_add(count);
             }
         }
 
@@ -303,7 +303,8 @@ pub fn parse_packages(content: &str, is_lock: bool) -> (Vec<String>, Vec<String>
                 if let Some(value) = line.strip_prefix("name = ") {
                     name = Some(value.trim().trim_matches('"'));
                 } else if let Some(value) = line.strip_prefix("source = ") {
-                    local = value.contains("editable") || value.contains("virtual");
+                    // The key of the table, not a word inside a registry address.
+                    local = value.contains("editable =") || value.contains("virtual =");
                 }
             }
             if let (Some(name), false) = (name, local) {
