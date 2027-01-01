@@ -78,12 +78,12 @@ impl CacheSnapshot {
 
     /// Serialize to pretty JSON string.
     pub fn to_json_pretty(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        loadable(serde_json::to_string_pretty(self)?)
     }
 
     /// Serialize to compact JSON string.
     pub fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
+        loadable(serde_json::to_string(self)?)
     }
 
     /// Write the snapshot to a file as JSON.
@@ -101,7 +101,8 @@ impl CacheSnapshot {
 
     /// Get a one-line summary of this snapshot.
     pub fn summary_line(&self) -> String {
-        let all_satisfied = self.conservation.iter().all(|r| r.satisfied);
+        let all_satisfied =
+            !self.conservation.is_empty() && self.conservation.iter().all(|r| r.satisfied);
         let status = if all_satisfied { "✅" } else { "⚠️" };
 
         format!(
@@ -115,6 +116,12 @@ impl CacheSnapshot {
             self.projects.len(),
         )
     }
+}
+
+/// JSON has no NaN or infinity: refuse text that would not load again.
+fn loadable(json: String) -> Result<String> {
+    serde_json::from_str::<CacheSnapshot>(&json)?;
+    Ok(json)
 }
 
 /// Builder pattern for constructing cache snapshots.
@@ -188,9 +195,9 @@ impl SnapshotBuilder {
                 measured_at: Utc::now(),
             }),
             conservation: self.conservation,
-            phase: self.phase.unwrap_or(
-                crate::phase::PhaseDetector::default().report(0.0),
-            ),
+            phase: self
+                .phase
+                .unwrap_or(crate::phase::PhaseDetector::default().report(0.0)),
             projects: self.projects,
             evictions: self.evictions,
         })
@@ -247,9 +254,7 @@ mod tests {
             .reason("roundtrip test")
             .projects(vec![ProjectProfile::new(
                 "test-project",
-                crate::eviction::DependencyProfile::from_counts(
-                    vec![("numpy".to_string(), 1)],
-                ),
+                crate::eviction::DependencyProfile::from_counts(vec![("numpy".to_string(), 1)]),
                 1_000_000,
             )])
             .eviction(EvictionEntry {
@@ -276,9 +281,7 @@ mod tests {
         let tmp = TempDir::new()?;
         let path = tmp.path().join("snapshot.json");
 
-        let snapshot = CacheSnapshot::builder("test")
-            .reason("file test")
-            .build()?;
+        let snapshot = CacheSnapshot::builder("test").reason("file test").build()?;
 
         snapshot.write_json(&path)?;
         assert!(path.exists());
@@ -298,9 +301,8 @@ mod tests {
             measured_at: Utc::now(),
         };
 
-        let conservation = ConservationChecker::check_all(
-            1024, 5_000_000_000, 0, 10_000_000_000, 10, 300,
-        );
+        let conservation =
+            ConservationChecker::check_all(1024, 5_000_000_000, 0, 10_000_000_000, 10, 300);
 
         let detector = PhaseDetector::default();
         let phase = detector.report(0.01);

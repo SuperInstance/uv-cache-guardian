@@ -65,6 +65,7 @@ jobs:
       - run: cargo build --release
       - name: Run cache guardian
         run: |
+          mkdir -p "$HOME/.cache/uv"
           ./target/release/uv-cache-guardian status --format json --output guardian-snapshot.json
           cat guardian-snapshot.json
       - name: Upload guardian snapshot

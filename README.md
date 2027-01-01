@@ -4,9 +4,9 @@
 
 [![CI](https://github.com/SuperInstance/uv-cache-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperInstance/uv-cache-guardian/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/uv-cache-guardian.svg)](https://crates.io/crates/uv-cache-guardian)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**uv is fast.** This makes it smart about resources. Your CI cache budget is $50/month. This keeps it there.
+**uv is fast.** This tells you when its cache outgrows your disk budget.
 
 ---
 
@@ -22,13 +22,13 @@ The result? Your CI bills are insane because:
 
 ## The Solution
 
-`uv-cache-guardian` monitors uv's cache and enforces **three conservation laws**:
+`uv-cache-guardian` thinks in **three conservation laws**. The command line measures one of them, disk. It removes nothing.
 
-| Law | Default Budget | What Happens When Exceeded |
+| Law | Default Budget | What it does |
 |-----|---------------|----------------------------|
-| 💾 **Disk** | 5 GB | Intelligent eviction of least-shared packages |
-| 🌐 **Bandwidth** | 10 GB/day | Warming suggestions for overlapping PR downloads |
-| ⏱ **Time** | 5 min/CI run | Profiling and dependency reuse analysis |
+| 💾 **Disk** | 5 GB | Measured. `check` exits with an error when over |
+| 🌐 **Bandwidth** | - | Not measured. `analyze` lists repeated downloads in a history you supply |
+| ⏱ **Time** | - | Not measured |
 
 ## Quick Start
 
@@ -54,11 +54,8 @@ uv-cache-guardian status
 # Output JSON for CI
 uv-cache-guardian status --format json
 
-# Check with custom budgets
-uv-cache-guardian status \
-  --max-disk 10GB \
-  --max-bandwidth 5GB \
-  --max-time-secs 180
+# Check with a custom disk budget
+uv-cache-guardian check --max-disk 10GB
 
 # Generate a snapshot
 uv-cache-guardian snapshot --output cache-state.json
@@ -74,25 +71,26 @@ uv-cache-guardian analyze --history ci-downloads.csv
 
 ### 💾 Disk Conservation
 
-The disk budget caps uv's cache directory size. When exceeded, the guardian recommends evictions using **KL divergence** between project dependency profiles.
+The disk budget caps uv's cache folder size. A folder that is missing or cannot be read is an error, not an empty cache.
 
 ```bash
-# See what would be evicted
-uv-cache-guardian evict --projects requirements.txt --target 1GB
+# List packages that only one of your projects uses
+uv-cache-guardian evict --projects app/uv.lock tool/requirements.txt
 ```
+
+Package sizes are not measured, so there is no size target. `uv.lock` and requirements files are read; `-r` includes are not followed.
 
 ### 🌐 Bandwidth Conservation
 
-The bandwidth budget tracks daily package downloads. When multiple PRs download the same packages, the guardian detects the overlap and suggests cache warming.
+Downloads are not tracked. `analyze` reads a history you write yourself and lists packages that several PRs downloaded.
 
 ```bash
-# Analyze CI history
 uv-cache-guardian analyze --history ci-logs.csv
 ```
 
 ### ⏱ Time Conservation
 
-The time budget monitors per-CI-run install duration. When exceeded, the guardian profiles which packages cost the most time and suggests caching them.
+The command line does not time anything. The library has `ConservationChecker::check_time` for a duration you measured.
 
 ## Phase Detection
 
@@ -101,47 +99,38 @@ The time budget monitors per-CI-run install duration. When exceeded, the guardia
 | Phase | Emoji | Condition | Action |
 |-------|-------|-----------|--------|
 | **Stable** | ✅ | < 70% disk utilization | No action needed |
-| **PreTransition** | ⚠️ | 70–90% utilization, growing | Proactive pruning recommended |
+| **PreTransition** | ⚠️ | 70–90% utilization, growing (library only: the command does not measure growth) | Proactive pruning recommended |
 | **Transitioning** | 🔥 | > 90% utilization | Aggressive eviction needed |
 | **PostTransition** | 🔄 | Cache recently pruned | Monitor recovery |
 
-```
+```text
 $ uv-cache-guardian status
-📦 Cache: 3.42 GB / 5.00 GB (68.4%) | 🌐 Bandwidth: 2.10 GB / 10.00 GB (21.0%) | ⏱ Budget: 300s
+📦 Cache: 3.42 GB / 5.00 GB
 Phase: ✅ Stable
-Action: No action needed
+Action: No action needed (growth is not measured)
 
-💾 ✓ Disk Conservation — 68.4% used (3.42 GB / 5.00 GB)
-🌐 ✓ Bandwidth Conservation — 21.0% used (2.10 GB / 10.00 GB)
-⏱ ✓ Time Conservation — 0.0% used (0.00 / 300.00)
+💾 ✓ Disk Conservation — 68.4% used (3672000000.0 / 5368709120.0)
+🌐 Bandwidth: not measured
+⏱ Time: not measured
 ```
 
 ## Intelligent Eviction with KL Divergence
 
-The eviction strategy is the crown jewel. It doesn't just evict the largest packages — it evicts the packages your projects are least likely to share.
+The eviction strategy is the crown jewel. It ranks projects by how little their dependencies overlap with the others.
 
 ### How it works
 
-1. Each project gets a **dependency profile** — a probability distribution over its package dependencies
-2. The **KL divergence** between profiles measures how "surprising" one project's dependencies are to another
-3. Projects with high KL divergence from the group mean are **outliers** — their packages are evicted first
-4. Projects with similar profiles to the majority keep their cache intact
-
-```
-Similar projects:     numpy(0.5) + pandas(0.3) + flask(0.2)
-                      numpy(0.4) + pandas(0.4) + flask(0.2)
-                      ↕ JS divergence = 0.01 → high similarity → keep cache
-
-Outlier project:      obscure-lib(1.0)
-                      ↕ JS divergence = 1.0+ → evict first
-```
+1. Each project gets a **dependency profile** — an even spread over its package names
+2. The **Jensen-Shannon divergence** between profiles measures how different two projects are
+3. Projects least like the rest are ranked first
+4. A package that another project also uses is never listed for eviction
 
 The `EvictionStrategy` provides:
 - **KL divergence** — asymmetric, sensitive to missing packages
 - **Smoothed KL divergence** — handles zero probabilities gracefully
-- **Jensen-Shannon divergence** — symmetric, bounded [0, 1]
-- **Similarity metric** — 1/(1+JS) — intuitive 0–1 scale
-- **Eviction scoring** — combines dissimilarity with cache size for a priority score
+- **Jensen-Shannon divergence** — symmetric, at most ln 2
+- **Similarity metric** — 1/(1+JS)
+- **Eviction scoring** — dissimilarity times cache size in MB, when you supply sizes
 
 ## CI Optimization
 
@@ -153,7 +142,6 @@ $ uv-cache-guardian analyze --history ci.csv
 ========================
 Records analyzed: 3
 Total downloads: 13
-Estimated savings: 40.00 MB
 
 Top packages:
   numpy — downloaded 3 times
@@ -164,12 +152,12 @@ Overlapping packages (same pkg, multiple PRs):
   numpy
 
 Cache warming suggestions:
-  🔥 Pre-warm numpy in CI cache — 3 PR(s) downloaded it — save 30.00 MB
+  🔥 Pre-warm numpy in CI cache — 3 PR(s) downloaded it
 ```
 
-Create a CSV with columns: `pr_id,packages,total_bytes,duration_seconds`
+Create a CSV with columns `pr_id,packages,total_bytes,duration_seconds` (a header row is optional):
 
-```
+```text
 PR-1234,"numpy,pandas,python-dateutil,pytz",45000000,45
 PR-1235,"numpy,scipy,scikit-learn,joblib",85000000,90
 PR-1236,"flask,requests,jinja2,werkzeug,numpy",30000000,35
@@ -177,7 +165,7 @@ PR-1236,"flask,requests,jinja2,werkzeug,numpy",30000000,35
 
 ## Serde Snapshots
 
-Every check generates a JSON snapshot for CI audit trails. Snapshots include cache stats, conservation results, phase detection, project profiles, and eviction records.
+`snapshot` (or `status --format json`) writes a JSON snapshot for CI audit trails: cache stats, the disk result and the phase.
 
 ```bash
 # Capture a snapshot
@@ -186,12 +174,15 @@ uv-cache-guardian snapshot --output audit-2026-06-01.json
 # Read it back programmatically
 ```
 
-```rust
+```rust,no_run
 use uv_cache_guardian::snapshot::CacheSnapshot;
 
-let snapshot = CacheSnapshot::from_json_file("audit-2026-06-01.json")?;
-println!("{}", snapshot.summary_line());
-// ✅ [2026-06-01 12:00:00 UTC] Cache: 3.42 GB - 3 conservation check(s), phase: Stable (No action needed), 0 project(s)
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let snapshot = CacheSnapshot::from_json_file("audit-2026-06-01.json")?;
+    println!("{}", snapshot.summary_line());
+    // ✅ [2026-06-01 12:00:00 UTC] Cache: 3.42 GB - 1 conservation check(s), phase: Stable (No action needed), 0 project(s)
+    Ok(())
+}
 ```
 
 ## Library Usage
@@ -200,36 +191,41 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-uv-cache-guardian = "0.1.0"
+uv-cache-guardian = "0.2"
 ```
 
 ### Programmatic API
 
-```rust
+```rust,no_run
 use uv_cache_guardian::monitor::CacheGuardian;
 use uv_cache_guardian::conservation::ConservationChecker;
 use uv_cache_guardian::phase::PhaseDetector;
 
-// Monitor cache
-let guardian = CacheGuardian::new("~/.cache/uv");
-let stats = guardian.measure()?;
-println!("Cache size: {}", CacheGuardian::format_bytes(stats.cache_size_bytes));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Monitor cache
+    // Give a real path: the library does not expand `~`.
+    let guardian = CacheGuardian::new("/home/me/.cache/uv");
+    let stats = guardian.measure()?;
+    println!("Cache size: {}", CacheGuardian::format_bytes(stats.cache_size_bytes));
 
-// Check conservation
-let results = ConservationChecker::check_all(
-    stats.cache_size_bytes, 5_000_000_000,  // disk
-    0, 10_000_000_000,                      // bandwidth
-    0, 300,                                  // time
-);
-for r in &results {
-    println!("{}", r.message);
+    // Check conservation
+    let results = ConservationChecker::check_all(
+        stats.cache_size_bytes, 5_000_000_000,  // disk
+        0, 10_000_000_000,                      // bandwidth
+        0, 300,                                  // time
+    );
+    for r in &results {
+        println!("{}", r.message);
+    }
+
+    // Detect phase
+    let detector = PhaseDetector::default();
+    let disk_util = stats.cache_size_bytes as f64 / 5_000_000_000.0;
+    let phase = detector.detect(disk_util);
+    println!("Phase: {} {}", phase.emoji(), phase.label());
+
+    Ok(())
 }
-
-// Detect phase
-let detector = PhaseDetector::default();
-let disk_util = stats.cache_size_bytes as f64 / 5_000_000_000.0;
-let phase = detector.detect(disk_util);
-println!("Phase: {} {}", phase.emoji(), phase.label());
 ```
 
 ### Dependency Profiling & Eviction
@@ -242,7 +238,7 @@ use uv_cache_guardian::eviction::{
 let proj_a = ProjectProfile::new(
     "data-science",
     DependencyProfile::from_counts(
-        vec![("numpy", 3), ("pandas", 2)],
+        vec![("numpy".to_string(), 3), ("pandas".to_string(), 2)],
     ),
     50_000_000,
 );
@@ -250,7 +246,7 @@ let proj_a = ProjectProfile::new(
 let proj_b = ProjectProfile::new(
     "web-app",
     DependencyProfile::from_counts(
-        vec![("flask", 2), ("requests", 1)],
+        vec![("flask".to_string(), 2), ("requests".to_string(), 1)],
     ),
     20_000_000,
 );
@@ -264,7 +260,7 @@ for (project, score) in &ranked {
 
 ## Architecture
 
-```
+```text
 uv-cache-guardian/
 ├── src/
 │   ├── main.rs          — CLI entrypoint
@@ -301,26 +297,9 @@ cargo run --example basic_monitoring
 cargo run --example ci_optimizer
 ```
 
-## Costs & ROI
-
-| Scenario | Without Guardian | With Guardian | Savings |
-|----------|-----------------|---------------|---------|
-| 10 devs, daily CI | $120/month | $40/month | $80/month |
-| 50 projects, weekly CI | $350/month | $100/month | $250/month |
-| Monorepo, 20 PRs/day | $200/month | $50/month | $150/month |
-
-Based on:
-- GitHub Actions cache pricing ($0.008/GB/day)
-- Download bandwidth at $0.12/GB
-- CI runner time at $0.008/min
-
 ## License
 
-Licensed under either of:
-- MIT License (MIT)
-- Apache License, Version 2.0 (Apache-2.0)
-
-at your option.
+MIT
 
 ## Contributing
 

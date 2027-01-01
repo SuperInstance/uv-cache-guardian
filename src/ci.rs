@@ -67,7 +67,7 @@ impl PrHistory {
     /// These are candidates for cache warming.
     pub fn overlapping_downloads(&self, window_hours: i64) -> Vec<String> {
         let mut package_prs: HashMap<String, HashSet<String>> = HashMap::new();
-        let cutoff = Utc::now() - chrono::Duration::hours(window_hours);
+        let cutoff = window_start(window_hours);
 
         for record in &self.records {
             if record.timestamp < cutoff {
@@ -92,11 +92,14 @@ impl PrHistory {
         overlapping
     }
 
-    /// Estimate bytes that could be saved if overlapping packages were cached.
+    /// Downloads of shared packages times an assumed 10 MB. This is not a
+    /// measurement, and it is left out of serialised reports.
     pub fn potential_savings(&self, window_hours: i64) -> u64 {
-        let overlapping: HashSet<String> =
-            self.overlapping_downloads(window_hours).into_iter().collect();
-        let cutoff = Utc::now() - chrono::Duration::hours(window_hours);
+        let overlapping: HashSet<String> = self
+            .overlapping_downloads(window_hours)
+            .into_iter()
+            .collect();
+        let cutoff = window_start(window_hours);
 
         self.records
             .iter()
@@ -125,7 +128,7 @@ impl PrHistory {
                 .iter()
                 .filter(|r| r.packages_downloaded.contains(&pkg))
                 .map(|r| r.total_bytes)
-                .sum();
+                .fold(0u64, u64::saturating_add);
 
             let pkg_name = pkg.clone();
             suggestions.push(WarmingSuggestion {
@@ -148,11 +151,27 @@ impl PrHistory {
     }
 }
 
+/// The start of the window; a window too long for a date covers everything
+/// (or, when negative, nothing).
+fn window_start(window_hours: i64) -> DateTime<Utc> {
+    let end = if window_hours < 0 {
+        DateTime::<Utc>::MAX_UTC
+    } else {
+        DateTime::<Utc>::MIN_UTC
+    };
+    chrono::Duration::try_hours(window_hours)
+        .and_then(|span| Utc::now().checked_sub_signed(span))
+        .unwrap_or(end)
+}
+
 /// A suggestion to warm the cache for a particular package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WarmingSuggestion {
     pub package: String,
     pub affected_prs: Vec<String>,
+    /// All bytes of the PRs that downloaded the package: an upper bound far
+    /// above what warming it would save. Not serialised.
+    #[serde(skip)]
     pub estimated_savings_bytes: u64,
     pub suggestion: String,
 }
@@ -190,7 +209,8 @@ impl CiOptimizer {
 
     /// Get overlapping downloads (same package downloaded by multiple PRs).
     pub fn overlapping_downloads(&self) -> Vec<String> {
-        self.history.overlapping_downloads(self.analysis_window_hours)
+        self.history
+            .overlapping_downloads(self.analysis_window_hours)
     }
 
     /// Get cache warming suggestions.
@@ -233,6 +253,8 @@ pub struct CiReport {
     pub top_packages: Vec<(String, usize)>,
     pub overlapping_packages: Vec<String>,
     pub warming_suggestions: Vec<WarmingSuggestion>,
+    /// See [`PrHistory::potential_savings`]: an assumption, not serialised.
+    #[serde(skip)]
     pub estimated_savings_bytes: u64,
     pub analysis_window_hours: i64,
 }

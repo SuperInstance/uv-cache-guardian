@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -74,7 +74,7 @@ pub struct CacheStats {
     pub cache_size_bytes: u64,
     /// Number of files in the cache.
     pub file_count: u64,
-    /// Number of packages / directories in cache.
+    /// Folders directly under the cache folder (not a count of packages).
     pub package_count: u64,
     /// Timestamp of measurement.
     pub measured_at: DateTime<Utc>,
@@ -113,23 +113,36 @@ impl CacheGuardian {
     /// Measure current cache statistics.
     pub fn measure(&self) -> Result<CacheStats> {
         let path = &self.cache_path;
+        let meta = std::fs::metadata(path)
+            .with_context(|| format!("cannot read cache folder {}", path.display()))?;
+        if !meta.is_dir() {
+            anyhow::bail!("cache path {} is not a folder", path.display());
+        }
         let mut total_size = 0u64;
         let mut file_count = 0u64;
         let mut package_count = 0u64;
 
-        if path.exists() {
-            for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
-                if entry.file_type().is_file() {
-                    if let Ok(meta) = entry.metadata() {
-                        total_size += meta.len();
-                    }
-                    file_count += 1;
-                } else if entry.file_type().is_dir() {
-                    // Count top-level directories as packages
-                    if entry.depth() == 1 {
-                        package_count += 1;
-                    }
+        for entry in WalkDir::new(path) {
+            // A file removed while walking is skipped; anything else that
+            // cannot be read would make the size too small, so it is an error.
+            let gone = |e: &walkdir::Error| {
+                e.io_error()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            };
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e).context("cannot measure the whole cache"),
+            };
+            if entry.file_type().is_file() {
+                match entry.metadata() {
+                    Ok(meta) => total_size = total_size.saturating_add(meta.len()),
+                    Err(e) if gone(&e) => continue,
+                    Err(e) => return Err(e).context("cannot measure the whole cache"),
                 }
+                file_count += 1;
+            } else if entry.file_type().is_dir() && entry.depth() == 1 {
+                package_count += 1;
             }
         }
 
@@ -358,8 +371,7 @@ mod tests {
     fn test_record_download_resets_on_new_day() {
         let mut guardian = CacheGuardian::new("/tmp/uv-cache");
         guardian.budget.bandwidth.bytes_today = 900;
-        guardian.budget.bandwidth.last_reset =
-            Utc::now() - chrono::Duration::days(2);
+        guardian.budget.bandwidth.last_reset = Utc::now() - chrono::Duration::days(2);
         guardian.record_download(100);
         // Should have reset and then added 100
         assert_eq!(guardian.budget.bandwidth.bytes_today, 100);

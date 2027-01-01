@@ -83,30 +83,9 @@ fn main() {
     for suggestion in &report.warming_suggestions {
         println!("  📦 {}", suggestion.package);
         println!("     PRs affected: {}", suggestion.affected_prs.join(", "));
-        println!(
-            "     Estimated savings: {}",
-            byte_size(suggestion.estimated_savings_bytes)
-        );
         println!("     💡 {}", suggestion.suggestion);
         println!();
     }
 
-    println!(
-        "💰 Total estimated savings: {}",
-        byte_size(report.estimated_savings_bytes)
-    );
-    println!();
     println!("💡 Tip: Pre-warm these packages in your CI cache to reduce download times.");
-}
-
-fn byte_size(bytes: u64) -> String {
-    if bytes >= 1_073_741_824 {
-        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
-    } else if bytes >= 1_048_576 {
-        format!("{:.2} MB", bytes as f64 / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{:.2} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{} B", bytes)
-    }
 }

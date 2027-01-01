@@ -28,7 +28,7 @@ impl DependencyProfile {
         for (pkg, count) in packages {
             if count > 0 {
                 *dist.entry(pkg.clone()).or_insert(0.0) += count as f64;
-                total += count;
+                total = total.saturating_add(count);
             }
         }
 
@@ -48,16 +48,17 @@ impl DependencyProfile {
 
     /// Create a profile where every package has equal probability (uniform).
     pub fn uniform(packages: &[String]) -> Self {
-        let n = packages.len() as f64;
+        let unique: std::collections::BTreeSet<&String> = packages.iter().collect();
+        let n = unique.len() as f64;
         let mut dist = BTreeMap::new();
         if n > 0.0 {
             let prob = 1.0 / n;
-            for pkg in packages {
+            for &pkg in &unique {
                 dist.insert(pkg.clone(), prob);
             }
         }
         Self {
-            total_packages: packages.len(),
+            total_packages: unique.len(),
             distribution: dist,
         }
     }
@@ -216,10 +217,7 @@ impl EvictionStrategy {
     ///
     /// A project is an eviction candidate if its average similarity to other
     /// projects is low (i.e., its dependencies are unusual).
-    pub fn eviction_score(
-        target: &ProjectProfile,
-        others: &[ProjectProfile],
-    ) -> f64 {
+    pub fn eviction_score(target: &ProjectProfile, others: &[ProjectProfile]) -> f64 {
         if others.is_empty() || target.profile.is_empty() {
             return 1.0; // evict isolated projects
         }
@@ -236,9 +234,7 @@ impl EvictionStrategy {
     }
 
     /// Rank projects by eviction priority. Returns sorted list of (project, score).
-    pub fn rank_eviction_candidates(
-        projects: &[ProjectProfile],
-    ) -> Vec<(ProjectProfile, f64)> {
+    pub fn rank_eviction_candidates(projects: &[ProjectProfile]) -> Vec<(ProjectProfile, f64)> {
         let mut scores: Vec<(ProjectProfile, f64)> = projects
             .iter()
             .enumerate()
@@ -254,30 +250,36 @@ impl EvictionStrategy {
             })
             .collect();
 
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         scores
     }
 
-    /// Select packages to evict until target_bytes are freed.
-    /// Returns list of package names to evict, sorted by eviction priority.
-    pub fn select_evictions(
-        projects: &[ProjectProfile],
-        target_bytes: u64,
-    ) -> Vec<String> {
+    /// Packages to evict to free about `target_bytes`, taking projects in
+    /// ranked order. A package that any other project also uses is never
+    /// listed. Each package is taken to be an equal share of its project's
+    /// `cache_size_bytes`; with a size of 0 (not known) nothing counts towards
+    /// the target.
+    pub fn select_evictions(projects: &[ProjectProfile], target_bytes: u64) -> Vec<String> {
+        let mut users: BTreeMap<&str, usize> = BTreeMap::new();
+        for project in projects {
+            for pkg in project.profile.distribution.keys() {
+                *users.entry(pkg.as_str()).or_insert(0) += 1;
+            }
+        }
         let ranked = Self::rank_eviction_candidates(projects);
         let mut freed = 0u64;
         let mut evicted = Vec::new();
 
         for (project, _score) in &ranked {
-            if freed >= target_bytes {
-                break;
-            }
-            // Evict all packages of this project
+            let share = project.cache_size_bytes / project.profile.distribution.len().max(1) as u64;
             for pkg in project.profile.distribution.keys() {
-                evicted.push(pkg.clone());
-                freed = freed.saturating_add(
-                    project.cache_size_bytes / project.profile.total_packages.max(1) as u64,
-                );
+                if freed >= target_bytes {
+                    return evicted;
+                }
+                if users.get(pkg.as_str()) == Some(&1) {
+                    evicted.push(pkg.clone());
+                    freed = freed.saturating_add(share);
+                }
             }
         }
 
@@ -285,16 +287,67 @@ impl EvictionStrategy {
     }
 }
 
+/// Package names listed in a `uv.lock` file or a requirements file, in the
+/// normalised form of PEP 503, plus the lines that were not understood (such
+/// as `-r other.txt` or a URL), which the caller should report.
+pub fn parse_packages(content: &str, is_lock: bool) -> (Vec<String>, Vec<String>) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut skipped = Vec::new();
+    if is_lock {
+        // One `[[package]]` table per package; the project itself has an
+        // editable or virtual source and is left out.
+        for table in content.split("[[package]]").skip(1) {
+            let mut name = None;
+            let mut local = false;
+            for line in table.lines().take_while(|l| !l.starts_with('[')) {
+                if let Some(value) = line.strip_prefix("name = ") {
+                    name = Some(value.trim().trim_matches('"'));
+                } else if let Some(value) = line.strip_prefix("source = ") {
+                    // The key of the table, not a word inside a registry address.
+                    local = value.contains("editable =") || value.contains("virtual =");
+                }
+            }
+            if let (Some(name), false) = (name, local) {
+                names.insert(normalise(name));
+            }
+        }
+    } else {
+        for raw in content.lines() {
+            let line = raw.split(" #").next().unwrap_or("").trim();
+            let line = line.trim_end_matches('\\').trim_end();
+            if line.is_empty() || line.starts_with('#') || line.starts_with("--hash") {
+                continue;
+            }
+            let end = line
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)))
+                .unwrap_or(line.len());
+            let (name, rest) = line.split_at(end);
+            let rest = rest.trim_start();
+            let follows = rest.is_empty() || rest.starts_with(|c| "=<>~!@;([".contains(c));
+            if name.starts_with(|c: char| c.is_ascii_alphanumeric()) && follows {
+                names.insert(normalise(name));
+            } else {
+                skipped.push(line.to_string());
+            }
+        }
+    }
+    (names.into_iter().collect(), skipped)
+}
+
+fn normalise(name: &str) -> String {
+    name.to_ascii_lowercase()
+        .split(['-', '_', '.'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn make_profile(packages: &[(&str, u64)]) -> DependencyProfile {
-        DependencyProfile::from_counts(
-            packages
-                .iter()
-                .map(|(n, c)| (n.to_string(), *c)),
-        )
+        DependencyProfile::from_counts(packages.iter().map(|(n, c)| (n.to_string(), *c)))
     }
 
     #[test]
@@ -370,8 +423,16 @@ mod tests {
             10_000_000, // large cache
         );
         let others = vec![
-            ProjectProfile::new("common-a", make_profile(&[("numpy", 1), ("pandas", 1)]), 5_000_000),
-            ProjectProfile::new("common-b", make_profile(&[("numpy", 1), ("flask", 1)]), 5_000_000),
+            ProjectProfile::new(
+                "common-a",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                5_000_000,
+            ),
+            ProjectProfile::new(
+                "common-b",
+                make_profile(&[("numpy", 1), ("flask", 1)]),
+                5_000_000,
+            ),
         ];
         let score = EvictionStrategy::eviction_score(&target, &others);
         assert!(score > 1.0, "score was {}", score);
@@ -379,11 +440,7 @@ mod tests {
 
     #[test]
     fn test_eviction_score_common_project() {
-        let target = ProjectProfile::new(
-            "common",
-            make_profile(&[("numpy", 1)]),
-            1_000_000,
-        );
+        let target = ProjectProfile::new("common", make_profile(&[("numpy", 1)]), 1_000_000);
         let others = vec![ProjectProfile::new(
             "also-common",
             make_profile(&[("numpy", 1)]),
@@ -397,8 +454,16 @@ mod tests {
     #[test]
     fn test_rank_eviction_candidates() {
         let projects = vec![
-            ProjectProfile::new("common-a", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
-            ProjectProfile::new("common-b", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
+            ProjectProfile::new(
+                "common-a",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
+            ProjectProfile::new(
+                "common-b",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
             ProjectProfile::new("outlier", make_profile(&[("obscure-xyz", 1)]), 2_000_000),
         ];
 
@@ -412,16 +477,31 @@ mod tests {
     fn test_select_evictions() {
         // With three common projects and one outlier, the outlier should be evicted first.
         let projects = vec![
-            ProjectProfile::new("common-a", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
-            ProjectProfile::new("common-b", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
-            ProjectProfile::new("common-c", make_profile(&[("numpy", 1), ("pandas", 1)]), 1_000_000),
+            ProjectProfile::new(
+                "common-a",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
+            ProjectProfile::new(
+                "common-b",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
+            ProjectProfile::new(
+                "common-c",
+                make_profile(&[("numpy", 1), ("pandas", 1)]),
+                1_000_000,
+            ),
             ProjectProfile::new("outlier", make_profile(&[("obscure", 1)]), 500_000),
         ];
 
         let evicted = EvictionStrategy::select_evictions(&projects, 100_000);
         assert!(!evicted.is_empty());
-        assert!(evicted.contains(&"obscure".to_string()),
-            "expected obscure to be evicted first, got: {:?}", evicted);
+        assert!(
+            evicted.contains(&"obscure".to_string()),
+            "expected obscure to be evicted first, got: {:?}",
+            evicted
+        );
     }
 
     #[test]
